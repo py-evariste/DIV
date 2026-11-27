@@ -44,6 +44,7 @@ preprocessing/
   cca.py               classifieur CCA sans entraînement
 simulation/            données simulées, au même format que les enregistrements réels
 classification/        CNN 1D (PyTorch) : model.py, train.py, evaluate.py
+tests/                 tests sans casque : décodage TCP, contrôle en ligne de bout en bout, chaîne hors ligne (voir « Tests »)
 docs/ssvep.md          planning sur trois mois du projet d'origine (pour le matériel, ce README fait foi)
 ```
 
@@ -108,12 +109,87 @@ Le seuil dépend de chaque personne : faites toujours `--calibrate` d'abord et p
 et « la valeur en fixant un carré ».
 Pour enregistrer ou utiliser live_view en même temps : lancer d'abord `enobio_to_lsl.py`, puis `mouse_control.py --source bridge`.
 
-Résultats en simulation (fake_nic, signal faible : SSVEP 3 µV, bruit 8 µV, 15 s par fréquence) :
-avec 6 canaux et le seuil automatique (0,42), 10/12/15/18 Hz donnent respectivement 29 à 42 déplacements vers droite/haut/bas/gauche,
-sans aucune erreur de direction, et 0 déplacement intempestif au repos ;
-avec le même signal mais seulement O1 et O2, la plupart du temps aucune décision n'est prise (0 à 3 déplacements).
-Les trois chemins (NIC-EEG direct, relais par EnobioEEG, TCP) ont été testés, ainsi que la recherche des canaux par ordre
-quand le flux NIC2 ne contient pas de noms de canaux.
+Les résultats obtenus en simulation et la façon de les reproduire sont décrits dans la section [Tests](#tests).
+
+## Tests
+
+Tous les tests tournent **sans casque** : `acquisition/fake_nic.py` remplace NIC2 et l'Enobio en produisant un EEG
+simulé (bruit de fond 8 µV, rythme alpha, secteur 50 Hz, plus un SSVEP à la fréquence choisie, le plus fort sur Oz).
+Ils utilisent les vrais scripts du projet, sans les modifier. Lancer chaque test depuis la racine du projet ;
+le code de sortie vaut 0 si tout est réussi, 1 sinon.
+
+| Test | Ce qui est vérifié | Nécessite | Durée |
+| --- | --- | --- | --- |
+| `tests/test_tcp_parser.py` | décodage du flux TCP de NIC (int32 big-endian en nV), avec et sans colonne de markers, nV→µV, 500→250 Hz, sélection des canaux, CCA | numpy, scipy | ~40 s |
+| `tests/test_online_control.py` | chaîne complète en ligne : flux LSL `NIC-EEG` simulé → `mouse_control.py --dry-run` → déplacements de la souris | pylsl | ~1 min 30 |
+| `tests/test_offline_pipeline.py` | chaîne hors ligne : simulation de 40 essais → prétraitement et fenêtrage → CCA | numpy, scipy | ~10 s |
+
+### Test 1 — Décodage du flux TCP
+
+```
+python tests/test_tcp_parser.py
+```
+
+Pour chaque fréquence (10/12/15/18 Hz), sans puis avec la colonne de markers, le test lance
+`fake_nic.py --tcp`, lit 4 s de données **par blocs de 7 octets** (pour couper volontairement les échantillons
+au milieu et vérifier que `NicParser` les recolle), sous-échantillonne à 250 Hz, sélectionne les 6 canaux
+et applique la CCA à la dernière fenêtre de 2 s.
+Un cas est réussi si la CCA retrouve la fréquence simulée et si la fréquence de sortie est proche de 250 Hz.
+
+Résultat obtenu : **8/8 cas réussis**, environ 250 Hz en sortie, RMS ≈ 16–17 µV.
+
+### Test 2 — Contrôle de la souris en ligne
+
+```
+python tests/test_online_control.py               # signal faible : SSVEP 3 µV, 15 s par cas
+python tests/test_online_control.py --no-labels   # flux sans noms de canaux (recherche dans l'ordre de ENOBIO_LAYOUT)
+python tests/test_online_control.py --amp 6       # signal plus fort
+```
+
+Pour chaque fréquence, puis sans regarder de carré, le test lance `fake_nic.py` (flux LSL `NIC-EEG` : 8 canaux,
+500 Hz, en nV, sans unité dans la description) et `mouse_control.py --dry-run` (la vraie souris ne bouge pas),
+puis lit le nombre de déplacements par direction affiché à la fin. Cela vérifie la détection automatique de
+l'unité, la sélection des 6 canaux par leur nom, le seuil automatique (0,42 pour 6 canaux) et les 2 confirmations.
+Critères : au moins 10 déplacements dans la bonne direction et aucun dans une autre ; 0 déplacement au repos.
+Arrêter le vrai NIC2 pendant ce test, pour qu'il n'y ait qu'un seul flux `NIC-EEG`.
+
+Résultats obtenus (SSVEP 3 µV, bruit 8 µV) :
+
+| Cas | Attendu | Avec noms de canaux (15 s) | Sans noms de canaux (10 s) |
+| --- | --- | --- | --- |
+| 10 Hz | droite | right = 44 | right = 27 |
+| 12 Hz | haut | up = 44 | up = 27 |
+| 15 Hz | bas | down = 45 | down = 27 |
+| 18 Hz | gauche | left = 45 | left = 28 |
+| aucun carré | immobile | 0 | 0 |
+
+Aucune erreur de direction dans les deux cas : **5/5 cas réussis**.
+Pour comparaison, avec le même signal faible mais seulement O1 et O2 (`mouse_control.py --use O1,O2`),
+la plupart des fenêtres restent sous le seuil (0 à 3 déplacements en 15 s) : utiliser plusieurs canaux
+occipitaux rend la détection nettement plus fiable.
+
+### Test 3 — Chaîne hors ligne
+
+```
+python tests/test_offline_pipeline.py
+```
+
+Le test exécute `simulation/simulate_EEG.py` (40 essais : 1 s d'indication + 6 s de clignotement + 2 s de repos,
+même format que `record_session.py`), puis `simulation/preprocess.py` et `preprocessing/cca.py`.
+Critères : 320 fenêtres de 2 s (80 par classe) et une précision CCA ≥ 0,95.
+Il écrase `data/simulated/sim_raw_eeg.npz` et `data/processed/processed_dataset.npz` (dossier ignoré par git).
+
+Résultat obtenu : X = (320, 2, 500), [80, 80, 80, 80] fenêtres par classe, **précision CCA 1,000**
+(matrice de confusion diagonale).
+
+### Test manuel avec le casque
+
+Les tests ci-dessus valident le logiciel, pas la qualité du signal réel. Avec l'Enobio :
+1. `python acquisition/enobio_to_lsl.py` puis `python acquisition/live_view.py` : le signal doit osciller dans quelques
+   dizaines de µV et, en fixant un carré de `stimulus/SSVEP.py`, un pic doit apparaître à sa fréquence ;
+2. `python control/mouse_control.py --calibrate` : noter la corrélation maximale au repos et en fixant chaque carré,
+   puis choisir le seuil entre les deux ;
+3. `python control/mouse_control.py --dry-run --threshold <seuil>` avant le contrôle réel.
 
 ## Acquisition hors ligne et entraînement
 
