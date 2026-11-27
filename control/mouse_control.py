@@ -1,32 +1,37 @@
 """
-在线 SSVEP 鼠标控制：实时读 EEG → 每 0.25 秒用最近 2 秒做 CCA → 移动 Windows 鼠标
+Contrôle de la souris SSVEP en ligne : EEG en temps réel → CCA sur les 2 dernières secondes toutes les 0,25 s
+→ déplacement de la souris Windows
 
-盯着哪个闪烁方块，鼠标就往那个方向移动（方向见 config.FREQ_TO_DIRECTION）：
-    10 Hz → 右    12 Hz → 上    15 Hz → 下    18 Hz → 左
-不看任何方块（最大相关系数低于阈值，或者和第二名差得不够多）时，鼠标不动。
-为了防止误动，连续 --confirm 次判断成同一个方向才开始移动。
+La souris se déplace dans la direction du carré clignotant que l'on fixe (voir config.FREQ_TO_DIRECTION) :
+    10 Hz → droite    12 Hz → haut    15 Hz → bas    18 Hz → gauche
+Si aucun carré n'est regardé (corrélation maximale sous le seuil, ou pas assez d'écart avec le deuxième),
+la souris ne bouge pas. Pour éviter les mouvements intempestifs, il faut --confirm décisions consécutives
+dans la même direction avant de bouger.
 
-数据来源：
-    默认           直接读 NIC2 自己的 LSL 流 "NIC-EEG"（NIC2 → Protocol Settings → 打开 LSL，outlet 名填 NIC）
-    --from-lsl X   NIC2 里 outlet 名不是 NIC 时用，读 "X-EEG"
-    --tcp          读旧版 NIC 的 TCP 服务器（NIC2 2.1.4.4 的 TCP 需要证书 + API Key，见 --tls/--api-key，实验性）
-    --source bridge  读 enobio_to_lsl.py 转出来的 "EnobioEEG"（同时要录制时用）
-    需要 pip install pylsl（--tcp 模式不需要）
+Sources de données :
+    par défaut       lit directement le flux LSL de NIC2 "NIC-EEG" (NIC2 → Protocol Settings → activer LSL,
+                     nom de l'outlet « NIC »)
+    --from-lsl X     si l'outlet NIC2 ne s'appelle pas NIC : lit "X-EEG"
+    --tcp            lit le serveur TCP de l'ancien NIC (dans NIC2 2.1.4.4 le TCP exige certificat + clé API,
+                     voir --tls/--api-key, expérimental)
+    --source bridge  lit "EnobioEEG" relayé par enobio_to_lsl.py (quand on enregistre en même temps)
+    Nécessite pip install pylsl (sauf en mode --tcp)
 
-用法：
-    1. NIC2 连上 Enobio 并开始 streaming（没设备时：python acquisition/fake_nic.py --freq 12 --amp 6）
-    2. 打开刺激界面：& "c:\\Program Files\\PsychoPy\\python.exe" stimulus/SSVEP_online.py
-    3. python control/mouse_control.py --calibrate   # 先看相关系数，帮你选阈值
-       python control/mouse_control.py --dry-run     # 只打印判断，不动鼠标
-       python control/mouse_control.py               # 正式控制鼠标
-    Ctrl+C 停止。
-调参：
-    --threshold  最大相关系数要超过它才算“在看”（默认 config.ONLINE_THRESHOLD）
-    --margin     第一名比第二名至少高多少（默认 config.ONLINE_MARGIN）
-    --confirm    连续几次相同判断才移动（默认 config.ONLINE_CONFIRM）
-    --speed      每次更新移动多少像素（默认 config.ONLINE_SPEED_PX；每秒 4 次更新）
-建议先用 --calibrate：不看方块时记下最大相关系数的典型值，盯着方块时再记一次，
-阈值取两者中间。
+Utilisation :
+    1. NIC2 connecté à l'Enobio, streaming démarré (sans casque : python acquisition/fake_nic.py --freq 12 --amp 6)
+    2. Ouvrir l'interface de stimulation : & "c:\\Program Files\\PsychoPy\\python.exe" stimulus/SSVEP_online.py
+    3. python control/mouse_control.py --calibrate   # regarder d'abord les corrélations pour choisir le seuil
+       python control/mouse_control.py --dry-run     # affiche seulement les décisions, sans bouger la souris
+       python control/mouse_control.py               # contrôle réel de la souris
+    Ctrl+C pour arrêter.
+Réglages :
+    --threshold  la corrélation maximale doit le dépasser pour compter comme « regarde un carré »
+                 (défaut config.ONLINE_THRESHOLD)
+    --margin     écart minimal entre le premier et le deuxième (défaut config.ONLINE_MARGIN)
+    --confirm    nombre de décisions identiques consécutives avant de bouger (défaut config.ONLINE_CONFIRM)
+    --speed      pixels par mise à jour (défaut config.ONLINE_SPEED_PX ; 4 mises à jour par seconde)
+Conseil : commencer par --calibrate, noter la corrélation maximale typique sans regarder de carré, puis en
+fixant un carré, et prendre un seuil entre les deux.
 """
 
 import sys
@@ -50,16 +55,16 @@ from cca import CCAClassifier                                      # noqa: E402
 from preprocessing import preprocess_eeg                           # noqa: E402
 from enobio_to_lsl import make_reader, add_source_args, select_channels, Decimator, LSL_NAME   # noqa: E402
 
-DIR_VEC = {"right": (1, 0), "left": (-1, 0), "up": (0, -1), "down": (0, 1)}   # 屏幕坐标 y 向下
+DIR_VEC = {"right": (1, 0), "left": (-1, 0), "up": (0, -1), "down": (0, 1)}   # coordonnées écran : y vers le bas
 
 
-# ---------------- 鼠标（Windows user32，不需要额外安装库） ----------------
+# ---------------- Souris (user32 de Windows, aucune bibliothèque supplémentaire) ----------------
 class Mouse:
     def __init__(self, dry_run=False):
         self.dry_run = dry_run
         self.user32 = ctypes.windll.user32 if hasattr(ctypes, "windll") else None
         if self.user32:
-            # 让高 DPI 缩放下的坐标也是真实像素
+            # pour que les coordonnées soient en vrais pixels même avec une mise à l'échelle haute résolution (DPI)
             try:
                 ctypes.windll.shcore.SetProcessDpiAwareness(2)
             except Exception:
@@ -84,22 +89,22 @@ class Mouse:
         return nx, ny
 
 
-# ---------------- EEG 来源：都返回 (n, len(channels)) µV、config.FS 的新采样 ----------------
+# ---------------- Sources EEG : renvoient toutes de nouveaux échantillons (n, len(channels)) en µV à config.FS ----------------
 class LslSource:
-    """读 enobio_to_lsl.py 转出来的 "EnobioEEG"（250 Hz，µV，带通道名），按名字挑 channels。"""
+    """Lit "EnobioEEG" relayé par enobio_to_lsl.py (250 Hz, µV, avec noms de canaux) et sélectionne channels par nom."""
 
     def __init__(self, name, channels):
         from pylsl import StreamInlet, resolve_byprop
-        print(f"查找 LSL 流 \"{name}\"（先运行 acquisition/enobio_to_lsl.py）...")
+        print(f"Recherche du flux LSL \"{name}\" (lancer d'abord acquisition/enobio_to_lsl.py) ...")
         while True:
             found = resolve_byprop("name", name, timeout=2)
             if found:
                 break
-            print("   还没找到，继续等 ...")
+            print("   Pas encore trouvé, on attend ...")
         self.inlet = StreamInlet(found[0], max_buflen=10)
         info = self.inlet.info()
         if int(info.nominal_srate()) != config.FS:
-            raise SystemExit(f"流的采样率是 {info.nominal_srate()} Hz，需要 {config.FS} Hz")
+            raise SystemExit(f"Le flux est à {info.nominal_srate()} Hz, {config.FS} Hz attendus")
         self.n = info.channel_count()
         labels, ch = [], info.desc().child("channels").child("channel")
         for _ in range(self.n):
@@ -108,9 +113,9 @@ class LslSource:
         low = [l.lower() for l in labels]
         missing = [c for c in channels if c.lower() not in low]
         if missing:
-            raise SystemExit(f"{name} 里没有通道 {missing}（它有 {labels}）")
+            raise SystemExit(f"Canaux {missing} absents de {name} (il contient {labels})")
         self.idx = [low.index(c.lower()) for c in channels]
-        print(f"✅ 已连接 {name}，使用 {channels}")
+        print(f"✅ Connecté à {name}, canaux utilisés : {channels}")
 
     def read(self):
         data, _ = self.inlet.pull_chunk(timeout=0.05)
@@ -118,12 +123,12 @@ class LslSource:
 
 
 class NicSource:
-    """直接读 NIC2 的 LSL 流 NIC-EEG（默认），或 TCP（--tcp）。按电极名挑 channels。"""
+    """Lit directement le flux LSL NIC-EEG de NIC2 (par défaut) ou le TCP (--tcp), et sélectionne channels par nom d'électrode."""
 
     def __init__(self, args, channels):
         self.reader, fs_in = make_reader(args)
         if fs_in % config.FS:
-            raise SystemExit(f"输入采样率 {fs_in} Hz 不是 FS={config.FS} 的整数倍")
+            raise SystemExit(f"La fréquence d'entrée {fs_in} Hz n'est pas un multiple entier de FS={config.FS}")
         self.dec = Decimator(fs_in // config.FS)
         n_ch = getattr(self.reader, "n_channels", args.channels)
         self.idx = select_channels(channels, getattr(self.reader, "labels", []), n_ch)
@@ -135,9 +140,9 @@ class NicSource:
             return np.zeros((0, self.n_out))
         return self.dec.feed(x[:, self.idx])
 
-# ---------------- 判断逻辑（单独拿出来，方便测试） ----------------
+# ---------------- Logique de décision (isolée pour faciliter les tests) ----------------
 class Decider:
-    """CCA 分数 → 方向（或 None）。连续 confirm 次相同才输出。"""
+    """Scores CCA → direction (ou None). Ne renvoie une direction qu'après confirm décisions identiques consécutives."""
 
     def __init__(self, threshold, margin, confirm):
         self.clf = CCAClassifier()
@@ -145,7 +150,7 @@ class Decider:
         self.history = deque(maxlen=confirm)
 
     def step(self, window):
-        """window: (2, n) µV 原始数据 → (scores, 本次判断的频率或 None, 确认后的方向或 None)"""
+        """window : données brutes (canaux, n) en µV → (scores, fréquence décidée ou None, direction confirmée ou None)"""
         eeg = preprocess_eeg(window)
         sc = self.clf.scores(eeg)
         order = np.argsort(sc)[::-1]
@@ -159,22 +164,23 @@ class Decider:
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="在线 SSVEP 鼠标控制")
+    p = argparse.ArgumentParser(description="Contrôle de la souris SSVEP en ligne")
     p.add_argument("--source", choices=["nic", "bridge"], default="nic",
-                   help="nic（默认）：直接读 NIC2 的 LSL 流 NIC-EEG（或加 --tcp 读 TCP）；"
-                        "bridge：读 enobio_to_lsl.py 转出来的 EnobioEEG 流")
+                   help="nic (défaut) : lit directement le flux LSL NIC-EEG de NIC2 (ou le TCP avec --tcp) ; "
+                        "bridge : lit le flux EnobioEEG relayé par enobio_to_lsl.py")
     add_source_args(p)
     p.add_argument("--use", dest="channels_used", default=None, metavar="O1,Oz,O2",
-                   help="在线 CCA 用哪些电极（逗号分隔），默认 config.ONLINE_CHANNELS（6 个枕区通道）")
+                   help="électrodes utilisées par la CCA en ligne (séparées par des virgules), "
+                        "défaut config.ONLINE_CHANNELS (6 canaux occipitaux)")
     p.add_argument("--threshold", type=float, default=config.ONLINE_THRESHOLD)
     p.add_argument("--margin", type=float, default=config.ONLINE_MARGIN)
     p.add_argument("--confirm", type=int, default=config.ONLINE_CONFIRM)
     p.add_argument("--speed", type=int, default=config.ONLINE_SPEED_PX)
-    p.add_argument("--window", type=float, default=config.WINDOW_SEC, help="CCA 窗口长度（秒）")
-    p.add_argument("--update", type=float, default=config.ONLINE_UPDATE_SEC, help="多久判断一次（秒）")
-    p.add_argument("--dry-run", action="store_true", help="只打印判断，不动鼠标")
-    p.add_argument("--calibrate", action="store_true", help="只打印四个相关系数，帮助选阈值")
-    p.add_argument("--duration", type=float, default=0, help="运行多少秒后自动停止（0 = 一直运行）")
+    p.add_argument("--window", type=float, default=config.WINDOW_SEC, help="longueur de la fenêtre CCA (secondes)")
+    p.add_argument("--update", type=float, default=config.ONLINE_UPDATE_SEC, help="intervalle entre deux décisions (secondes)")
+    p.add_argument("--dry-run", action="store_true", help="affiche seulement les décisions, sans bouger la souris")
+    p.add_argument("--calibrate", action="store_true", help="affiche seulement les quatre corrélations, pour choisir le seuil")
+    p.add_argument("--duration", type=float, default=0, help="arrêt automatique après ce nombre de secondes (0 = sans fin)")
     return p.parse_args()
 
 
@@ -183,8 +189,8 @@ def main():
     channels = [c.strip() for c in args.channels_used.split(",")] if args.channels_used else config.ONLINE_CHANNELS
     src = LslSource(LSL_NAME, channels) if args.source == "bridge" else NicSource(args, channels)
     if args.threshold is None:
-        args.threshold = round(0.30 + 0.02 * len(channels), 2)   # 通道越多，不看时的基线越高
-        print(f"阈值按通道数自动设为 {args.threshold}（{len(channels)} 通道；可用 --threshold 改）")
+        args.threshold = round(0.30 + 0.02 * len(channels), 2)   # plus il y a de canaux, plus la corrélation au repos est élevée
+        print(f"Seuil fixé automatiquement à {args.threshold} ({len(channels)} canaux ; modifiable avec --threshold)")
     mouse = Mouse(dry_run=args.dry_run or args.calibrate)
     decider = Decider(args.threshold, args.margin, args.confirm)
 
@@ -192,11 +198,11 @@ def main():
     buf = np.zeros((0, len(channels)))
     n_new = 0
     n_update = int(round(args.update * config.FS))
-    print(f"CCA 通道：{channels}")
-    print(f"窗口 {args.window} 秒，每 {args.update} 秒判断一次；阈值 {args.threshold}，差距 {args.margin}，"
-          f"连续 {args.confirm} 次确认，速度 {args.speed} 像素/次"
-          + ("（只打印，不动鼠标）" if mouse.dry_run else ""))
-    print(f"先缓冲 {args.window} 秒数据 ...")
+    print(f"Canaux CCA : {channels}")
+    print(f"Fenêtre {args.window} s, une décision toutes les {args.update} s ; seuil {args.threshold}, marge {args.margin}, "
+          f"{args.confirm} confirmations consécutives, vitesse {args.speed} pixels/pas"
+          + (" (affichage seulement, la souris ne bouge pas)" if mouse.dry_run else ""))
+    print(f"Mise en mémoire tampon de {args.window} s de données ...")
 
     t_start = time.monotonic()
     counts = {d: 0 for d in DIR_VEC}
@@ -216,19 +222,19 @@ def main():
             sc, freq, direction = decider.step(buf.T)
             scores = "  ".join(f"{f}Hz={s:.2f}" for f, s in zip(config.FREQS, sc))
             if args.calibrate:
-                print(f"{scores}   最大 {sc.max():.2f}")
+                print(f"{scores}   max {sc.max():.2f}")
                 continue
             if direction:
                 dx, dy = DIR_VEC[direction]
                 pos = mouse.move(dx * args.speed, dy * args.speed)
                 counts[direction] += 1
-                print(f"{scores}  → {direction:5s}" + (f"  鼠标 {pos}" if pos else ""))
+                print(f"{scores}  → {direction:5s}" + (f"  souris {pos}" if pos else ""))
             else:
-                state = "等待确认" if freq else "不动"
+                state = "en attente de confirmation" if freq else "immobile"
                 print(f"{scores}  · {state}")
     except KeyboardInterrupt:
         pass
-    print("已停止。各方向移动次数：" + "  ".join(f"{d}={n}" for d, n in counts.items()))
+    print("Arrêt. Nombre de déplacements par direction : " + "  ".join(f"{d}={n}" for d, n in counts.items()))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import sys
 if hasattr(sys.stdout, "reconfigure"):
-    # 中文 Windows 下把输出重定向到文件/管道时，避免 ✅ ⚠ µ 等符号报 UnicodeEncodeError
+    # Sous Windows (console non UTF-8), évite UnicodeEncodeError sur ✅ ⚠ µ quand la sortie est redirigée
     sys.stdout.reconfigure(errors="replace")
     sys.stderr.reconfigure(errors="replace")
 import sys
@@ -9,21 +9,23 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 
-# 使用 preprocessing/ 里统一的预处理和切窗口代码，不再单独维护一套 MNE 流程
+# Utilise le code commun de prétraitement et de fenêtrage de preprocessing/, plutôt qu'une chaîne MNE séparée
 sys.path.insert(0, str(REPO / "preprocessing"))
 from dataset import build_dataset, source_name  # noqa: E402
 
-# 输入：仿真数据或 record_session.py 录制的真实数据
+# Entrée : données simulées, ou données réelles enregistrées par record_session.py
 raw_file = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO / "data" / "simulated" / "sim_raw_eeg.npz"
 out_file = REPO / "data" / "processed" / "processed_dataset.npz"
 out_file.parent.mkdir(parents=True, exist_ok=True)
 
-# 预处理（去趋势 + 6~45Hz 带通 + 50Hz 陷波）→ 按 trigger 切 trial → 2 秒滑动窗口
+# Prétraitement (suppression de tendance + passe-bande 6~45 Hz + coupe-bande 50 Hz) → découpage des essais
+# selon les triggers → fenêtres glissantes de 2 s
 X, y, trial_id = build_dataset(raw_file)
 
-#保存处理好的数据集（source 记录来自哪个原始文件，仿真和真实数据共用同一个输出文件，靠它区分）
+# Sauvegarde du jeu de données prétraité (source indique le fichier d'origine : données simulées et réelles
+# partagent le même fichier de sortie, c'est ce champ qui permet de les distinguer)
 np.savez(out_file, data=X, label=y, trial_id=trial_id, source=source_name(raw_file))
-print(f"✅预处理完成，输出 {out_file}")
-print(f"数据来源：{source_name(raw_file)}")
-print(f"数据集形状 X:{X.shape}，trial 数:{len(np.unique(trial_id))}，"
-      f"每类窗口数:{np.bincount(y).tolist()}（标签 0~3 = 10/12/15/18Hz）")
+print(f"✅ Prétraitement terminé, sortie : {out_file}")
+print(f"Origine des données : {source_name(raw_file)}")
+print(f"Forme du jeu de données X : {X.shape}, nombre d'essais : {len(np.unique(trial_id))}, "
+      f"fenêtres par classe : {np.bincount(y).tolist()} (étiquettes 0~3 = 10/12/15/18 Hz)")

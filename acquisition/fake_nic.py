@@ -1,25 +1,28 @@
 """
-模拟 NIC2：没有戴 Enobio 时，用来测试整条流程。
+Simulateur de NIC2 : permet de tester toute la chaîne sans porter l'Enobio.
 
-两种模式，和真软件一样：
-    默认（LSL）：像 NIC2 打开 LSL 后那样，发出 LSL 流 "NIC-EEG"（N 通道，500 Hz，float32，单位 nV，
-                 流描述里不写单位，用来测试自动判断单位）。需要 pip install pylsl。
-    --tcp      ：像旧版 NIC 那样，在 TCP 端口（默认 1234）上按 500 Hz 发送 N 个 int32（大端，nV）；
-                 加 --with-markers 时每个采样后面多一个 trigger 列。不需要 pylsl。
+Deux modes, comme le vrai logiciel :
+    par défaut (LSL) : comme NIC2 avec LSL activé, publie le flux LSL "NIC-EEG" (N canaux, 500 Hz, float32,
+                       en nV, sans unité dans la description du flux, pour tester la détection automatique
+                       de l'unité). Nécessite pip install pylsl.
+    --tcp            : comme l'ancien NIC, envoie à 500 Hz N int32 (big-endian, nV) sur un port TCP
+                       (1234 par défaut) ; avec --with-markers, chaque échantillon est suivi d'une colonne
+                       de trigger. Ne nécessite pas pylsl.
 
-模拟信号（每个通道相对耳夹参考）：背景噪声 + alpha 节律 + 50 Hz 工频，
-按 config.ENOBIO_LAYOUT 的电极位置加正在注视频率的 SSVEP（基频 + 二倍频；Oz 最强，顶枕区较弱）。
-LSL 模式下流里写上通道名（O1、Oz、O2 ...），加 --no-labels 则不写。
+Signal simulé (chaque canal par rapport à la référence) : bruit de fond + rythme alpha + secteur 50 Hz,
+plus le SSVEP de la fréquence fixée (fondamentale + 2e harmonique) sur les électrodes de config.ENOBIO_LAYOUT
+(le plus fort sur Oz, plus faible en pariéto-occipital).
+En mode LSL, les noms des canaux (O1, Oz, O2 ...) sont écrits dans le flux, sauf avec --no-labels.
 
-用法：
-    python acquisition/fake_nic.py                     # 模拟 NIC2 的 LSL，一直注视 10 Hz
+Utilisation :
+    python acquisition/fake_nic.py                     # simule le LSL de NIC2, regard fixé sur 10 Hz
     python acquisition/fake_nic.py --freq 15 --amp 6
-    python acquisition/fake_nic.py --freq 0            # 不注视任何方块
-    python acquisition/fake_nic.py --follow-markers    # 跟着 PsychoPy 的 trigger 切换频率
-    python acquisition/fake_nic.py --tcp               # 模拟旧版 NIC 的 TCP
-然后另开终端：
-    python control/mouse_control.py --dry-run          # 或 python acquisition/enobio_to_lsl.py
-    （--tcp 模式时两者都加 --tcp）
+    python acquisition/fake_nic.py --freq 0            # aucun carré regardé
+    python acquisition/fake_nic.py --follow-markers    # change de fréquence selon les triggers de PsychoPy
+    python acquisition/fake_nic.py --tcp               # simule le TCP de l'ancien NIC
+Puis dans un autre terminal :
+    python control/mouse_control.py --dry-run          # ou python acquisition/enobio_to_lsl.py
+    (en mode --tcp, ajouter --tcp aux deux)
 """
 
 import sys
@@ -37,22 +40,24 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "preprocessing"))
 import config                                   # noqa: E402
 
-BLOCK = 20                 # 每次发 20 个采样（40 ms），和官方 MATLAB 示例的 Ns 一样
+BLOCK = 20                 # 20 échantillons par envoi (40 ms), comme Ns dans l'exemple MATLAB officiel
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="模拟 NIC2（LSL）/ NIC（TCP）")
-    p.add_argument("--tcp", action="store_true", help="模拟旧版 NIC 的 TCP 服务器，而不是 NIC2 的 LSL")
-    p.add_argument("--outlet", default=config.NIC2_LSL_OUTLET, help="LSL 模式：outlet 名（发出 <名字>-EEG）")
-    p.add_argument("--no-labels", action="store_true", help="LSL 模式：流里不写通道名（测试按顺序找通道）")
-    p.add_argument("--port", type=int, default=config.NIC_PORT, help="TCP 模式：端口")
+    p = argparse.ArgumentParser(description="Simulateur NIC2 (LSL) / NIC (TCP)")
+    p.add_argument("--tcp", action="store_true", help="simuler le serveur TCP de l'ancien NIC au lieu du LSL de NIC2")
+    p.add_argument("--outlet", default=config.NIC2_LSL_OUTLET, help="mode LSL : nom de l'outlet (publie <nom>-EEG)")
+    p.add_argument("--no-labels", action="store_true",
+                   help="mode LSL : pas de noms de canaux dans le flux (teste la recherche des canaux par ordre)")
+    p.add_argument("--port", type=int, default=config.NIC_PORT, help="mode TCP : port")
     p.add_argument("--channels", type=int, default=config.ENOBIO_N_CHANNELS)
-    p.add_argument("--freq", type=float, default=10.0, help="模拟注视的频率，0 表示不注视")
-    p.add_argument("--amp", type=float, default=3.0, help="SSVEP 幅度（µV）")
-    p.add_argument("--noise", type=float, default=8.0, help="背景噪声标准差（µV）")
-    p.add_argument("--with-markers", action="store_true", help="TCP 模式：每个采样后面加一列 trigger")
+    p.add_argument("--freq", type=float, default=10.0, help="fréquence fixée simulée, 0 = aucun carré regardé")
+    p.add_argument("--amp", type=float, default=3.0, help="amplitude du SSVEP (µV)")
+    p.add_argument("--noise", type=float, default=8.0, help="écart-type du bruit de fond (µV)")
+    p.add_argument("--with-markers", action="store_true", help="mode TCP : ajoute une colonne de trigger après chaque échantillon")
     p.add_argument("--follow-markers", action="store_true",
-                   help="跟着刺激程序的 LSL trigger 流 SSVEP_trigger（1~4 → 对应频率，0 → 不注视）切换频率")
+                   help="change de fréquence selon le flux LSL de triggers SSVEP_trigger du programme de stimulation "
+                        "(1~4 → fréquence correspondante, 0 → aucun carré)")
     return p.parse_args()
 
 
@@ -61,7 +66,8 @@ class Generator:
         self.args = args
         self.fs = config.ENOBIO_FS
         self.rng = np.random.default_rng()
-        # SSVEP 在各电极上的相对强度（Oz 最强，往两侧和顶部逐渐变弱），按 config.ENOBIO_LAYOUT 的顺序放
+        # Amplitude relative du SSVEP sur chaque électrode (maximale sur Oz, décroissante sur les côtés et vers le haut),
+        # placée dans l'ordre de config.ENOBIO_LAYOUT
         weights = {"oz": 1.2, "o1": 1.0, "o2": 0.95, "poz": 0.7, "pz": 0.4, "po3": 0.6, "po4": 0.6, "po7": 0.5, "po8": 0.5}
         self.ssvep_w = np.zeros(args.channels)
         for i, name in enumerate(config.ENOBIO_LAYOUT[: args.channels]):
@@ -71,11 +77,11 @@ class Generator:
         self.mk_inlet = None
         if args.follow_markers:
             from pylsl import StreamInlet, resolve_byprop
-            print("等待 trigger 流 SSVEP_trigger（启动 SSVEP_offline_acquire.py）...")
+            print("En attente du flux de triggers SSVEP_trigger (lancer SSVEP_offline_acquire.py) ...")
             self.mk_inlet = StreamInlet(resolve_byprop("name", "SSVEP_trigger", timeout=60)[0])
 
     def block(self):
-        """下一块 (BLOCK, N) 信号，单位 nV。"""
+        """Bloc suivant (BLOCK, N) du signal, en nV."""
         if self.mk_inlet is not None:
             code, _ = self.mk_inlet.pull_sample(timeout=0.0)
             if code is not None:
@@ -84,7 +90,7 @@ class Generator:
                     self.freq = config.TRIGGER_TO_FREQ[c]
                 elif c == 0:
                     self.freq = 0
-                print(f"   trigger {c} → 注视 {self.freq} Hz")
+                print(f"   trigger {c} → regard sur {self.freq} Hz")
         a = self.args
         t = (self.n + np.arange(BLOCK)) / self.fs
         common = 10 * np.sin(2 * np.pi * 10.5 * t + 0.3) + 20 * np.sin(2 * np.pi * 50 * t)
@@ -97,7 +103,7 @@ class Generator:
 
 
 def paced(gen):
-    """按真实时间 500 Hz 的节奏产生数据块。"""
+    """Produit les blocs de données au rythme réel de 500 Hz."""
     t0 = time.perf_counter()
     n0 = gen.n
     while True:
@@ -116,7 +122,7 @@ def run_lsl(args, gen):
         for i in range(args.channels):
             lab = config.ENOBIO_LAYOUT[i] if i < len(config.ENOBIO_LAYOUT) else f"CH{i + 1}"
             chans.append_child("channel").append_child_value("label", lab)
-    print(f"模拟 NIC2 LSL 流 \"{name}\"：{args.channels} 通道，{gen.fs} Hz，单位 nV，注视 {args.freq} Hz")
+    print(f"Flux LSL NIC2 simulé \"{name}\" : {args.channels} canaux, {gen.fs} Hz, en nV, regard sur {args.freq} Hz")
     outlet = StreamOutlet(info, chunk_size=BLOCK)
     for blk in paced(gen):
         outlet.push_chunk(blk.astype(np.float32).tolist())
@@ -127,17 +133,17 @@ def run_tcp(args, gen):
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", args.port))
     srv.listen(1)
-    print(f"模拟 NIC TCP 在 127.0.0.1:{args.port}，{args.channels} 通道，{gen.fs} Hz，注视 {args.freq} Hz")
+    print(f"NIC TCP simulé sur 127.0.0.1:{args.port}, {args.channels} canaux, {gen.fs} Hz, regard sur {args.freq} Hz")
     while True:
         conn, addr = srv.accept()
-        print(f"✅ 客户端已连接 {addr}")
+        print(f"✅ Client connecté {addr}")
         try:
             for cols in paced(gen):
                 if args.with_markers:
                     cols = np.hstack([cols, np.zeros((BLOCK, 1))])
-                conn.sendall(cols.astype(">i4").tobytes())     # int32 大端（hstack 会变回小端，所以最后再转）
+                conn.sendall(cols.astype(">i4").tobytes())     # int32 big-endian (hstack repasse en little-endian, d'où la conversion à la fin)
         except (ConnectionError, OSError):
-            print("客户端断开，等待重新连接 ...")
+            print("Client déconnecté, en attente d'une nouvelle connexion ...")
             conn.close()
 
 

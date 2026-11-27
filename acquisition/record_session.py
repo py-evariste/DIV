@@ -1,31 +1,33 @@
 """
-录制一场实验：同时接收 EEG 流和 trigger 流，保存成一个 .npz 文件。
+Enregistre une session : reçoit en même temps le flux EEG et le flux de triggers, et les sauvegarde dans un fichier .npz.
 
-运行顺序：
-    1. 打开 NIC 连上 Enobio，再运行 python acquisition/enobio_to_lsl.py（没有设备时先开 fake_nic.py）
-    2. python acquisition/record_session.py s01   （开始录制，s01 是受试者编号）
-    3. 运行 SSVEP_offline_acquire.py     （刺激程序，先等按空格，结束时发送 99）
-    （第 2、3 步顺序可以互换：录制脚本会一直等刺激程序出现）
-收到 trigger 99（实验结束）或按 Ctrl+C 时停止并保存。
-文件已存在时不会覆盖，自动改名为 session_s01_2.npz、session_s01_3.npz ...
-录制中超过 2 秒没收到 EEG 会报警，保存时列出 EEG 中断的时间段和受影响的 trial。
+Ordre de lancement :
+    1. Ouvrir NIC, connecter l'Enobio, puis lancer python acquisition/enobio_to_lsl.py (sans casque : fake_nic.py d'abord)
+    2. python acquisition/record_session.py s01   (démarre l'enregistrement ; s01 est le numéro du sujet)
+    3. Lancer SSVEP_offline_acquire.py     (programme de stimulation : attend la barre d'espace, envoie 99 à la fin)
+    (les étapes 2 et 3 peuvent être inversées : le script d'enregistrement attend le programme de stimulation)
+Arrêt et sauvegarde à la réception du trigger 99 (fin de l'expérience) ou sur Ctrl+C.
+Un fichier existant n'est jamais écrasé : le nouveau est renommé session_s01_2.npz, session_s01_3.npz ...
+Une alerte est affichée si aucun EEG n'arrive pendant plus de 2 s ; à la sauvegarde, les interruptions de l'EEG
+et les essais concernés sont listés.
 
-两个流的时间戳都来自 LSL 时钟，所以可以直接对齐，后面由 preprocessing/dataset.py 切分。
+Les horodatages des deux flux viennent de l'horloge LSL : ils sont donc directement alignés, puis découpés
+par preprocessing/dataset.py.
 
-输出文件格式（和 simulation/simulate_EEG.py 生成的仿真数据完全一样）：
-    eeg          (通道数, 采样点数)
-    eeg_ts       (采样点数,)   每个采样点的 LSL 时间
-    marker_codes (标记数,)     0=结束, 1~4=目标频率, 99=实验结束
-    marker_ts    (标记数,)     每个标记的 LSL 时间
-    fs           采样率
-    ch_names     通道名
+Format du fichier de sortie (identique aux données simulées produites par simulation/simulate_EEG.py) :
+    eeg          (canaux, échantillons)
+    eeg_ts       (échantillons,)   instant LSL de chaque échantillon
+    marker_codes (marqueurs,)      0=fin, 1~4=fréquence cible, 99=fin de l'expérience
+    marker_ts    (marqueurs,)      instant LSL de chaque marqueur
+    fs           fréquence d'échantillonnage
+    ch_names     noms des canaux
 
-依赖：pip install pylsl numpy
+Dépendances : pip install pylsl numpy
 """
 
 import sys
 if hasattr(sys.stdout, "reconfigure"):
-    # 中文 Windows 下把输出重定向到文件/管道时，避免 ✅ ⚠ µ 等符号报 UnicodeEncodeError
+    # Sous Windows (console non UTF-8), évite UnicodeEncodeError sur ✅ ⚠ µ quand la sortie est redirigée
     sys.stdout.reconfigure(errors="replace")
     sys.stderr.reconfigure(errors="replace")
 import sys
@@ -35,12 +37,13 @@ import numpy as np
 from pylsl import StreamInlet, resolve_byprop
 
 END_CODE = 99
-NO_EEG_WARN_SEC = 2.0     # 超过这么久没收到 EEG 就报警
+NO_EEG_WARN_SEC = 2.0     # alerte si aucun EEG n'est reçu pendant cette durée
 
 
 def find_stream(stream_type, hint, name=None):
-    """一直找到为止。每次只等 1 秒，这样 Ctrl+C 能马上生效；每 10 秒提醒一次。
-    给了 name 就按名字找（NIC 自己也可能开着一个 EEG 类型的 LSL 流，避免录错）。"""
+    """Cherche jusqu'à trouver. Chaque essai n'attend qu'1 s pour que Ctrl+C réagisse tout de suite ;
+    rappel toutes les 10 s. Si name est donné, la recherche se fait par nom (NIC peut aussi publier
+    son propre flux LSL de type EEG : on évite ainsi d'enregistrer le mauvais)."""
     t_hint = time.monotonic()
     while True:
         if name:
@@ -55,7 +58,7 @@ def find_stream(stream_type, hint, name=None):
 
 
 def free_name(raw_dir, subject):
-    """不覆盖已有文件：session_s01.npz 已存在就用 session_s01_2.npz，依此类推。"""
+    """N'écrase jamais un fichier : si session_s01.npz existe, utilise session_s01_2.npz, et ainsi de suite."""
     out_file = raw_dir / f"session_{subject}.npz"
     k = 2
     while out_file.exists():
@@ -65,13 +68,14 @@ def free_name(raw_dir, subject):
 
 
 def report_gaps(eeg_ts, fs, codes, mk_ts):
-    """保存时检查 EEG 时间轴上的中断（相邻采样间隔 > 3 个采样周期），列出受影响的 trial。"""
+    """À la sauvegarde, cherche les interruptions dans l'axe temporel de l'EEG (écart entre échantillons voisins
+    > 3 périodes d'échantillonnage) et liste les essais concernés."""
     ts = np.asarray(eeg_ts)
     idx = np.flatnonzero(np.diff(ts) > 3 / fs)
     if len(idx) == 0:
         return
-    print(f"!!!!!! 警告：EEG 有 {len(idx)} 处中断（这段时间没有脑电数据）：")
-    # trial = 1~4 开始到下一个 0（或下一个标记）结束
+    print(f"!!!!!! Attention : l'EEG présente {len(idx)} interruption(s) (aucune donnée EEG pendant ces périodes) :")
+    # un essai va d'un marqueur 1~4 jusqu'au 0 suivant (ou au marqueur suivant)
     trials = []
     for i, (c, t) in enumerate(zip(codes, mk_ts)):
         if 1 <= c <= 4:
@@ -79,11 +83,11 @@ def report_gaps(eeg_ts, fs, codes, mk_ts):
             trials.append((len(trials) + 1, c, t, t_end))
     for i in idx:
         g0, g1 = ts[i], ts[i + 1]
-        hit = [f"第 {n} 个(trigger {c})" for n, c, t0, t1 in trials if t0 < g1 and t1 > g0]
-        print(f"   中断 {g1 - g0:.1f} 秒：录制第 {g0 - ts[0]:.1f} ~ {g1 - ts[0]:.1f} 秒"
-              f"（LSL 时间 {g0:.3f} ~ {g1:.3f}）"
-              + (f"，受影响的 trial：{'、'.join(hit)}" if hit else ""))
-    print("   受影响的 trial 数据不完整，切窗口前最好去掉，或者重录")
+        hit = [f"n° {n} (trigger {c})" for n, c, t0, t1 in trials if t0 < g1 and t1 > g0]
+        print(f"   Interruption de {g1 - g0:.1f} s : de {g0 - ts[0]:.1f} à {g1 - ts[0]:.1f} s de l'enregistrement"
+              f" (temps LSL {g0:.3f} ~ {g1:.3f})"
+              + (f", essais concernés : {', '.join(hit)}" if hit else ""))
+    print("   Les données de ces essais sont incomplètes : mieux vaut les retirer avant le fenêtrage, ou réenregistrer")
 
 
 def main():
@@ -92,18 +96,19 @@ def main():
     raw_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        print("查找 EEG 流 ...")
+        print("Recherche du flux EEG ...")
         eeg_inlet = StreamInlet(find_stream(
-            "EEG", "   还没找到 EnobioEEG 流：先运行 python acquisition/enobio_to_lsl.py（没有设备时先开 fake_nic.py）",
+            "EEG", "   Flux EnobioEEG introuvable : lancez d'abord python acquisition/enobio_to_lsl.py "
+                   "(sans casque, fake_nic.py avant)",
             name="EnobioEEG"))
-        eeg_inlet.open_stream()   # 立刻开始缓存 EEG
-        print("查找 trigger 流（请启动刺激程序）...")
+        eeg_inlet.open_stream()   # commence immédiatement à mettre l'EEG en mémoire tampon
+        print("Recherche du flux de triggers (lancez le programme de stimulation) ...")
         mk_inlet = StreamInlet(find_stream(
-            "Markers", "   还在等 trigger 流：请启动刺激程序 SSVEP_offline_acquire.py（Ctrl+C 退出）",
-            name="SSVEP_trigger"))   # 按名字找：NIC2 开了 LSL 时还会有一个 "<名字>-Markers" 流
+            "Markers", "   En attente du flux de triggers : lancez SSVEP_offline_acquire.py (Ctrl+C pour quitter)",
+            name="SSVEP_trigger"))   # recherche par nom : quand LSL est activé dans NIC2, il existe aussi un flux "<nom>-Markers"
         mk_inlet.open_stream()
     except KeyboardInterrupt:
-        print("已取消，没有录制任何数据")
+        print("Annulé, aucune donnée enregistrée")
         return
 
     info = eeg_inlet.info()
@@ -114,7 +119,7 @@ def main():
     for _ in range(n_ch):
         ch_names.append(ch.child_value("label") or f"EEG{len(ch_names)+1}")
         ch = ch.next_sibling()
-    print(f"✅ EEG：{n_ch} 通道 {ch_names}，{fs} Hz，开始录制（Ctrl+C 可提前结束）")
+    print(f"✅ EEG : {n_ch} canaux {ch_names}, {fs} Hz, enregistrement démarré (Ctrl+C pour arrêter plus tôt)")
 
     eeg_chunks, eeg_ts = [], []
     codes, mk_ts = [], []
@@ -128,14 +133,15 @@ def main():
             if ts:
                 if no_eeg:
                     gap = ts[0] - eeg_ts[-1] if eeg_ts else time.monotonic() - t_last_eeg
-                    print(f"✅ EEG 恢复（中断约 {gap:.1f} 秒）")
+                    print(f"✅ EEG rétabli (interruption d'environ {gap:.1f} s)")
                     no_eeg = False
                 eeg_chunks.append(np.asarray(data))
                 eeg_ts.extend(ts)
                 t_last_eeg = time.monotonic()
             elif not no_eeg and time.monotonic() - t_last_eeg > NO_EEG_WARN_SEC:
-                print(f"!!!!!! 警告：已经 {NO_EEG_WARN_SEC:.0f} 秒没有收到 EEG！检查 enobio_to_lsl.py 的窗口（NIC 停了？蓝牙断了？）"
-                      "，断开期间的 trial 没有脑电数据")
+                print(f"!!!!!! Attention : aucun EEG reçu depuis {NO_EEG_WARN_SEC:.0f} s ! Vérifiez la fenêtre "
+                      "d'enobio_to_lsl.py (NIC arrêté ? Bluetooth coupé ?)"
+                      ", les essais pendant la coupure n'auront pas de données EEG")
                 no_eeg = True
 
             sample, t = mk_inlet.pull_sample(timeout=0.0)
@@ -149,24 +155,24 @@ def main():
     except KeyboardInterrupt:
         pass
 
-    # 把剩余的 EEG 数据也收下来
+    # récupérer aussi l'EEG restant
     data, ts = eeg_inlet.pull_chunk(timeout=0.5)
     if ts:
         eeg_chunks.append(np.asarray(data))
         eeg_ts.extend(ts)
 
     if not eeg_chunks:
-        print("没有收到任何 EEG 数据，不保存。检查 enobio_to_lsl.py 是否在正常推送")
+        print("Aucune donnée EEG reçue, rien n'est sauvegardé. Vérifiez qu'enobio_to_lsl.py publie bien les données")
         return
     report_gaps(eeg_ts, fs, codes, mk_ts)
     out_file = free_name(raw_dir, subject)
     if out_file.name != f"session_{subject}.npz":
-        print(f"注意：session_{subject}.npz 已存在，不覆盖，改存为 {out_file.name}")
+        print(f"Remarque : session_{subject}.npz existe déjà, il n'est pas écrasé ; sauvegarde sous {out_file.name}")
     eeg = np.concatenate(eeg_chunks).T
     np.savez(out_file, eeg=eeg, eeg_ts=np.asarray(eeg_ts),
              marker_codes=np.asarray(codes), marker_ts=np.asarray(mk_ts),
              fs=fs, ch_names=np.asarray(ch_names))
-    print(f"✅ 已保存 {out_file}：EEG {eeg.shape}，{len(codes)} 个 trigger")
+    print(f"✅ Sauvegardé dans {out_file} : EEG {eeg.shape}, {len(codes)} triggers")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import sys
 if hasattr(sys.stdout, "reconfigure"):
-    # 中文 Windows 下把输出重定向到文件/管道时，避免 ✅ ⚠ µ 等符号报 UnicodeEncodeError
+    # Sous Windows (console non UTF-8), évite UnicodeEncodeError sur ✅ ⚠ µ quand la sortie est redirigée
     sys.stdout.reconfigure(errors="replace")
     sys.stderr.reconfigure(errors="replace")
 from psychopy import visual, core, event
@@ -10,16 +10,19 @@ import numpy as np
 from datetime import datetime
 from pylsl import StreamInfo, StreamOutlet, local_clock
 
-# ========== 屏幕设置 ==========
+# ========== Réglages de l'écran ==========
 win = visual.Window(fullscr=True, size=(1920,1080), color="gray", monitor="test")
 
-# 测量屏幕刷新率，闪烁按实际刷新率计算（60/120/144/240Hz 都可以）
-# 测不出来或测出的值不像正常刷新率（比如关了垂直同步测出 1000Hz），不能乱猜，直接退出
+# Mesure de la fréquence de rafraîchissement : le clignotement est calculé sur la fréquence réelle (60/120/144/240 Hz conviennent)
+# Si la mesure échoue ou donne une valeur anormale (par ex. 1000 Hz avec la synchronisation verticale désactivée),
+# on ne devine pas : on quitte directement
 COMMON_RATES = (59.94, 60, 75, 90, 120, 144, 165, 240)
 actual = win.getActualFrameRate(nIdentical=20, nMaxFrames=240)
 if actual is None or not any(abs(actual - r) <= 0.05 * r for r in COMMON_RATES):
-    err = "❌ 屏幕刷新率测量失败（测得：%s），实验不开始。\n请关掉其他程序、接上电源、确认显示器刷新率和垂直同步后重新运行。" % (
-        "无" if actual is None else f"{actual:.1f}Hz")
+    err = ("❌ Échec de la mesure de la fréquence de rafraîchissement (mesure : %s), l'expérience ne démarre pas.\n"
+           "Fermez les autres programmes, branchez le secteur, vérifiez la fréquence de l'écran et la "
+           "synchronisation verticale, puis relancez.") % (
+        "aucune" if actual is None else f"{actual:.1f}Hz")
     print(err)
     visual.TextStim(win, text=err, color="white", height=0.06).draw()
     win.flip()
@@ -27,14 +30,14 @@ if actual is None or not any(abs(actual - r) <= 0.05 * r for r in COMMON_RATES):
     win.close()
     core.quit()
 REFRESH = round(actual)
-print(f"✅ 屏幕刷新率 {REFRESH}Hz（测得 {actual:.2f}Hz）")
+print(f"✅ Fréquence de rafraîchissement {REFRESH}Hz (mesure {actual:.2f}Hz)")
 
-# 记录每帧间隔，用来统计掉帧：间隔超过 1.5 帧就算掉了一帧
+# Enregistre l'intervalle de chaque image pour compter les images perdues : un intervalle > 1,5 image compte comme une perte
 win.recordFrameIntervals = True
 win.refreshThreshold = 1.5 / REFRESH
 
-# 4个白色方块，对应频率和鼠标方向
-# trigger：1=10Hz(右)，2=12Hz(上)，3=15Hz(下)，4=18Hz(左)
+# 4 carrés blancs, avec leur fréquence et la direction de la souris
+# triggers : 1=10Hz (droite), 2=12Hz (haut), 3=15Hz (bas), 4=18Hz (gauche)
 stim_list = [
     {"name":"10Hz", "freq":10, "code":1, "pos":(0.6,0)},
     {"name":"12Hz", "freq":12, "code":2, "pos":(0,0.6)},
@@ -43,30 +46,30 @@ stim_list = [
 ]
 for s in stim_list:
     s["stim"] = visual.Rect(win, pos=s["pos"], size=(0.3,0.3), fillColor="white")
-    # 红框：提示受试者当前要盯哪个方块
+    # cadre rouge : indique au sujet le carré à fixer
     s["cue"] = visual.Rect(win, pos=s["pos"], size=(0.36,0.36), lineColor="red",
                            lineWidth=6, fillColor=None)
 
-# ========== LSL Trigger 流 ==========
-# 0=trial结束，1~4=目标频率，99=整场实验结束
+# ========== Flux LSL de triggers ==========
+# 0=fin d'essai, 1~4=fréquence cible, 99=fin de toute l'expérience
 info = StreamInfo('SSVEP_trigger', 'Markers', 1, 0, 'int32', 'myuid1234')
 outlet = StreamOutlet(info)
 
-# ========== 实验参数，可以自己修改 ==========
-cue_duration = 1    #先显示红框1秒，让受试者把视线移过去
-stim_duration = 6   #单个刺激闪烁6秒
-rest_duration = 2   #试次之间休息2秒
-n_repeat = 10       #每个频率10次，总共 4*10=40个trial
+# ========== Paramètres de l'expérience (modifiables) ==========
+cue_duration = 1    # cadre rouge pendant 1 s, le temps que le sujet déplace son regard
+stim_duration = 6   # chaque stimulation clignote 6 s
+rest_duration = 2   # 2 s de repos entre les essais
+n_repeat = 10       # 10 fois par fréquence, soit 4*10=40 essais
 
 
 def luminance(freq, frameN):
-    # 正弦调制，保证 10/12/15/18Hz 在 60Hz 屏幕上都准确
-    # 透明度 0~1，背景是灰色，所以方块在 灰色~白色 之间变化（透明度 0 时和背景一样）
+    # Modulation sinusoïdale : 10/12/15/18 Hz restent exacts sur un écran à 60 Hz
+    # Opacité 0~1 sur fond gris : le carré varie entre gris et blanc (à opacité 0 il se confond avec le fond)
     return 0.5 * (1 + np.sin(2 * np.pi * freq * frameN / REFRESH))
 
 
 def quit_experiment():
-    # 发送 99 后等 0.5 秒，让 LSL 把最后的 marker 发出去再退出
+    # après l'envoi de 99, attendre 0,5 s que LSL transmette le dernier marqueur avant de quitter
     outlet.push_sample([99])
     core.wait(0.5)
     win.close()
@@ -76,41 +79,42 @@ def quit_experiment():
 def check_escape(flickering=False):
     if 'escape' in event.getKeys():
         if flickering:
-            outlet.push_sample([0])   # 闪烁中途退出，先补发结束标记
+            outlet.push_sample([0])   # sortie en plein clignotement : envoyer d'abord le marqueur de fin
         quit_experiment()
 
 
-# 日志文件：时间用 LSL 时钟，和 EEG 流在同一时间轴上
+# Fichier journal : les temps sont pris sur l'horloge LSL, sur le même axe temporel que le flux EEG
 from pathlib import Path
 RAW_DIR = Path(__file__).resolve().parents[1] / "data" / "raw"
 RAW_DIR.mkdir(parents=True, exist_ok=True)
-# 文件名带时间，每次运行单独一个日志，不会覆盖上一次
+# nom de fichier horodaté : un journal par exécution, sans écraser le précédent
 log_filename = RAW_DIR / f"SSVEP_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
 with open(log_filename, "w", newline="", encoding="utf-8") as f:
     writer = csv.writer(f)
     writer.writerow(["trial","target_freq","code","start_lsl_time","end_lsl_time","dropped_frames"])
 
-# 随机顺序：每一轮里4个频率各出现一次，轮内打乱
+# Ordre aléatoire : à chaque tour, les 4 fréquences apparaissent une fois, mélangées dans le tour
 trial_order = []
 for repeat in range(n_repeat):
     block = stim_list[:]
     random.shuffle(block)
     trial_order += block
 
-# ========== 等待开始 ==========
-msg = visual.TextStim(win, text=f"屏幕刷新率 {actual:.1f}Hz\n\n按空格开始，按 ESC 退出", color="white")
+# ========== Attente du départ ==========
+msg = visual.TextStim(win, text=f"Fréquence de rafraîchissement {actual:.1f}Hz\n\n"
+                                 "Espace pour commencer, Échap pour quitter", color="white")
 msg.draw()
 win.flip()
 keys = event.waitKeys(keyList=["space", "escape"])
 if "escape" in keys:
     quit_experiment()
-event.clearEvents()   # 清掉之前的按键，避免开始后被误判为 ESC
+event.clearEvents()   # vide les touches précédentes, pour qu'elles ne soient pas prises pour Échap
 total_dropped = 0
 
-# ========== 实验主循环 ==========
+# ========== Boucle principale de l'expérience ==========
 for trial_count, target in enumerate(trial_order, start=1):
 
-    # 提示阶段：方块不闪，目标显示红框
+    # phase d'indication : les carrés ne clignotent pas, la cible a un cadre rouge
     cue_timer = core.CountdownTimer(cue_duration)
     while cue_timer.getTime() > 0:
         for s in stim_list:
@@ -120,8 +124,8 @@ for trial_count, target in enumerate(trial_order, start=1):
         win.flip()
         check_escape()
 
-    # 刺激阶段：4个方块同时闪烁（和在线控制鼠标时一样），目标保留红框
-    # trigger 在第一帧真正显示时发送，时间更准
+    # phase de stimulation : les 4 carrés clignotent ensemble (comme pendant le contrôle en ligne), la cible garde son cadre rouge
+    # le trigger est envoyé quand la première image s'affiche réellement, pour un temps plus précis
     start_time = {}
     win.callOnFlip(outlet.push_sample, [target["code"]])
     win.callOnFlip(lambda: start_time.setdefault("t", local_clock()))
@@ -138,24 +142,24 @@ for trial_count, target in enumerate(trial_order, start=1):
         frameN +=1
         check_escape(flickering=True)
 
-    # 刺激结束，发送trigger=0
+    # fin de la stimulation : envoi du trigger 0
     outlet.push_sample([0])
     end_time = local_clock()
-    # 掉帧会让实际闪烁频率变低，每个trial都报告一下
+    # les images perdues font baisser la fréquence réelle de clignotement : on le signale à chaque essai
     dropped = win.nDroppedFrames - dropped_before
     total_dropped += dropped
-    print(f"trial {trial_count}/{len(trial_order)} {target['name']}：掉帧 {dropped} 帧"
-          + ("" if dropped == 0 else "  ⚠ 实际频率会偏低"))
+    print(f"essai {trial_count}/{len(trial_order)} {target['name']} : {dropped} image(s) perdue(s)"
+          + ("" if dropped == 0 else "  ⚠ la fréquence réelle sera plus basse"))
     with open(log_filename, "a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow([trial_count, target["name"], target["code"], start_time["t"], end_time, dropped])
 
-    # 休息阶段（方块消失）
+    # phase de repos (les carrés disparaissent)
     rest_timer = core.CountdownTimer(rest_duration)
     while rest_timer.getTime()>0:
         win.flip()
         check_escape()
 
-# 整场结束
-print(f"实验结束，共掉帧 {total_dropped} 帧，日志：{log_filename}")
+# fin de l'expérience
+print(f"Expérience terminée, {total_dropped} image(s) perdue(s) au total, journal : {log_filename}")
 quit_experiment()

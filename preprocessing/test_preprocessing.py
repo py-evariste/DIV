@@ -5,16 +5,16 @@ from preprocessing import preprocess_eeg
 
 
 # ==========================================
-# 参数
+# Paramètres
 # ==========================================
 
-# 采样率：250 Hz
+# Fréquence d'échantillonnage : 250 Hz
 FS = 250
 
-# 信号长度：2 秒
+# Durée du signal : 2 secondes
 DURATION = 2
 
-# 创建时间轴
+# Axe temporel
 t = np.arange(
     0,
     DURATION,
@@ -23,17 +23,17 @@ t = np.arange(
 
 
 # ==========================================
-# 临时测试 EEG 信号
+# Signal EEG de test temporaire
 # ==========================================
 
-# 固定随机种子，保证每次运行结果一致
+# Graine aléatoire fixe, pour obtenir le même résultat à chaque exécution
 np.random.seed(42)
 
 
-# O1 通道
-# 10 Hz：主要 SSVEP 频率
-# 20 Hz：二次谐波
-# 随机噪声：模拟 EEG 中的噪声
+# Canal O1
+# 10 Hz : fréquence SSVEP principale
+# 20 Hz : deuxième harmonique
+# bruit aléatoire : simule le bruit de l'EEG
 o1 = (
     1.0 * np.sin(2 * np.pi * 10 * t)
     + 0.3 * np.sin(2 * np.pi * 20 * t)
@@ -41,9 +41,9 @@ o1 = (
 )
 
 
-# O2 通道
-# 使用略微不同的振幅和相位
-# 模拟 O1 和 O2 两个通道之间的差异
+# Canal O2
+# amplitude et phase légèrement différentes,
+# pour simuler la différence entre les canaux O1 et O2
 o2 = (
     0.9 * np.sin(2 * np.pi * 10 * t + 0.3)
     + 0.25 * np.sin(2 * np.pi * 20 * t)
@@ -51,8 +51,8 @@ o2 = (
 )
 
 
-# 合并 O1 和 O2
-# 数据形状：(2 个通道, 500 个采样点)
+# Regrouper O1 et O2
+# forme des données : (2 canaux, 500 échantillons)
 eeg = np.stack([o1, o2])
 
 
@@ -61,7 +61,7 @@ print(eeg.shape)
 
 
 # ==========================================
-# EEG 预处理
+# Prétraitement de l'EEG
 # ==========================================
 
 processed = preprocess_eeg(
@@ -75,13 +75,13 @@ print(processed.shape)
 
 
 # ==========================================
-# 可视化
+# Visualisation
 # ==========================================
 
 plt.figure(figsize=(10, 5))
 
 
-# 绘制原始 O1 信号
+# Signal O1 brut
 plt.plot(
     t,
     eeg[0],
@@ -90,7 +90,7 @@ plt.plot(
 )
 
 
-# 绘制预处理后的 O1 信号
+# Signal O1 prétraité
 plt.plot(
     t,
     processed[0],
@@ -98,52 +98,51 @@ plt.plot(
 )
 
 
-# X 轴：时间
+# Axe X : temps
 plt.xlabel("Temps (s)")
 
-# Y 轴：幅值
+# Axe Y : amplitude
 plt.ylabel("Amplitude")
 
-# 图的标题
+# Titre de la figure
 plt.title("Prétraitement du signal EEG")
 
-# 显示图例
+# Afficher la légende
 plt.legend()
 
-# 自动调整图的布局
+# Ajuster automatiquement la mise en page
 plt.tight_layout()
 
-# 显示图像
+# Afficher la figure
 plt.show()
 # ==========================================
 # Analyse fréquentielle FFT
-# FFT 频谱分析
 # ==========================================
 
-# 计算原始 O1 信号的 FFT
+# FFT du signal O1 brut
 fft_raw = np.fft.rfft(eeg[0])
 
-# 计算预处理后 O1 信号的 FFT
+# FFT du signal O1 prétraité
 fft_processed = np.fft.rfft(processed[0])
 
-# 生成对应的频率坐标
+# Axe des fréquences correspondant
 frequencies = np.fft.rfftfreq(
     len(eeg[0]),
     d=1 / FS
 )
 
-# 计算 FFT 幅值
+# Amplitude de la FFT
 amplitude_raw = np.abs(fft_raw)
 amplitude_processed = np.abs(fft_processed)
 
 
 # ==========================================
-# 绘制频谱
+# Tracé du spectre
 # ==========================================
 
 plt.figure(figsize=(10, 5))
 
-# 原始 EEG 的频谱
+# Spectre de l'EEG brut
 plt.plot(
     frequencies,
     amplitude_raw,
@@ -151,14 +150,14 @@ plt.plot(
     alpha=0.5
 )
 
-# 预处理后 EEG 的频谱
+# Spectre de l'EEG prétraité
 plt.plot(
     frequencies,
     amplitude_processed,
     label="O1 prétraité"
 )
 
-# 只观察 0–60 Hz
+# On n'observe que 0–60 Hz
 plt.xlim(0, 60)
 
 plt.xlabel("Fréquence (Hz)")

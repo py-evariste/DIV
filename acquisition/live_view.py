@@ -1,23 +1,25 @@
 """
-实时查看脑电（对应参考项目的 Code/computer/plot_data.py）
+Visualisation de l'EEG en temps réel (équivalent de Code/computer/plot_data.py du projet de référence)
 
-读 enobio_to_lsl.py 发出的 LSL 流，所以可以和 record_session.py
-同时运行。上半部分是最近 5 秒的波形（已做 1~45 Hz 带通，方便看），
-下半部分是最近 4 秒的功率谱，红色虚线标出 10/12/15/18 Hz：
-盯着某个方块时，对应频率上应该出现一个尖峰。
+Lit le flux LSL publié par enobio_to_lsl.py, ce qui permet de tourner en même temps que record_session.py.
+En haut : le signal des 5 dernières secondes (filtré 1~45 Hz pour la lisibilité) ;
+en bas : la densité spectrale de puissance des 4 dernières secondes, avec 10/12/15/18 Hz en pointillés rouges :
+en fixant un carré, un pic doit apparaître à la fréquence correspondante.
 
-用途：
-    1. 检查电极接触：波形应该在几十 µV 以内上下波动，不应该是一条直线或巨大的方波
-    2. 检查 50 Hz 干扰：功率谱 50 Hz 处不应该特别高（本图只画到 45 Hz，看波形是否有密集的抖动）
-    3. 检查 SSVEP：运行 stimulus/SSVEP.py，盯着一个方块，看功率谱的尖峰
+Usages :
+    1. Contrôler le contact des électrodes : le signal doit osciller dans quelques dizaines de µV,
+       et non être une ligne plate ou un énorme signal carré
+    2. Contrôler le 50 Hz : la puissance à 50 Hz ne doit pas être excessive (le graphique s'arrête à 45 Hz ;
+       regarder si le signal présente des oscillations très serrées)
+    3. Contrôler le SSVEP : lancer stimulus/SSVEP.py, fixer un carré et observer le pic dans le spectre
 
-用法（先运行 enobio_to_lsl.py）：
+Utilisation (lancer d'abord enobio_to_lsl.py) :
     python acquisition/live_view.py
 """
 
 import sys
 if hasattr(sys.stdout, "reconfigure"):
-    # 中文 Windows 下把输出重定向到文件/管道时，避免 ✅ ⚠ µ 等符号报 UnicodeEncodeError
+    # Sous Windows (console non UTF-8), évite UnicodeEncodeError sur ✅ ⚠ µ quand la sortie est redirigée
     sys.stdout.reconfigure(errors="replace")
     sys.stderr.reconfigure(errors="replace")
 import sys
@@ -38,11 +40,11 @@ PSD_SEC = 4
 
 
 def main():
-    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]   # 中文标题
-    print("查找 EnobioEEG 流（先运行 enobio_to_lsl.py）...")
+    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]   # polices du titre
+    print("Recherche du flux EnobioEEG (lancer d'abord enobio_to_lsl.py) ...")
     streams = resolve_byprop("name", "EnobioEEG", timeout=10) or resolve_byprop("type", "EEG", timeout=2)
     if not streams:
-        print("❌ 没找到 EEG 流")
+        print("❌ Aucun flux EEG trouvé")
         return
     inlet = StreamInlet(streams[0])
     info = inlet.info()
@@ -53,7 +55,7 @@ def main():
     for _ in range(n_ch):
         names.append(ch.child_value("label") or f"CH{len(names) + 1}")
         ch = ch.next_sibling()
-    print(f"✅ {info.name()}：{names}，{fs} Hz")
+    print(f"✅ {info.name()} : {names}, {fs} Hz")
 
     buf = np.zeros((n_ch, fs * SHOW_SEC))
     sos = butter(4, [1, 45], btype="bandpass", fs=fs, output="sos")
@@ -89,9 +91,9 @@ def main():
             line.set_data(f, p[i] + 1e-12)
         band = (f >= 3) & (f <= 45)
         ax_psd.set_ylim(p[:, band].min() * 0.5 + 1e-12, p[:, band].max() * 2 + 1e-12)
-        # 在 4 个刺激频率里找功率最大的，给个提示
+        # parmi les 4 fréquences de stimulation, indiquer celle qui a la plus forte puissance
         k = int(np.argmax([p[:, np.argmin(abs(f - fr))].mean() for fr in config.FREQS]))
-        title.set_text(f"峰值最强的刺激频率：{config.FREQS[k]} Hz")
+        title.set_text(f"Fréquence de stimulation au pic le plus fort : {config.FREQS[k]} Hz")
         return wave_lines + psd_lines + [title]
 
     _anim = FuncAnimation(fig, update, interval=200, blit=False, cache_frame_data=False)

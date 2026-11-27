@@ -1,6 +1,6 @@
 import sys
 if hasattr(sys.stdout, "reconfigure"):
-    # 中文 Windows 下把输出重定向到文件/管道时，避免 ✅ ⚠ µ 等符号报 UnicodeEncodeError
+    # Sous Windows (console non UTF-8), évite UnicodeEncodeError sur ✅ ⚠ µ quand la sortie est redirigée
     sys.stdout.reconfigure(errors="replace")
     sys.stderr.reconfigure(errors="replace")
 import numpy as np
@@ -8,15 +8,15 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 from scipy.signal import welch
 
-#加载处理好的数据
+# Chargement des données prétraitées
 REPO = Path(__file__).resolve().parents[1]
 data_file = np.load(REPO / "data" / "processed" / "processed_dataset.npz")
-X = data_file["data"]     # (窗口数, 2, 500)
+X = data_file["data"]     # (fenêtres, 2, 500)
 y = data_file["label"]    # 0~3
 fs = 250
 freqs = [10, 12, 15, 18]
 
-# 每个频率一张子图：把这一类所有窗口的 O1 功率谱取平均
+# Une sous-figure par fréquence : moyenne de la densité spectrale de O1 sur toutes les fenêtres de la classe
 fig, axes = plt.subplots(2, 2, figsize=(10, 7), sharex=True)
 for k, (ax, f_target) in enumerate(zip(axes.flat, freqs)):
     f, psd = welch(X[y == k, 0, :], fs=fs, nperseg=X.shape[-1], axis=-1)
@@ -34,4 +34,4 @@ fig.suptitle("Power Spectrum Density")
 plt.tight_layout()
 plt.savefig(REPO / "data" / "processed" / "psd.png", dpi=120)
 plt.show()
-print("✅频谱图绘制完成（data/processed/psd.png），观察：红色虚线位置有没有峰值")
+print("✅ Spectre tracé (data/processed/psd.png) : vérifier la présence d'un pic aux pointillés rouges")
